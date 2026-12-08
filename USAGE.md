@@ -32,6 +32,12 @@ The Redis user needs the key pattern `~tadl:<prefix>:*` for that site and the co
 2. Activate **TADL Object Cache**. Open **Settings → TADL Object Cache** and choose **Enable caching**. The settings page checks Redis and installs the WordPress `object-cache.php` drop-in. If the host already uses another object cache, coordinate its removal before enabling TADL Object Cache.
 3. Confirm the status says **Active**. Exercise editing, search, and another dynamic request, and compare response and database times with your baseline.
 
+## Read the cache stats
+
+Open **Settings → TADL Object Cache** to see recent Redis hits, misses, and objects saved or updated. The cache groups table shows where those operations happened, such as posts, terms, or options. Hit rate is the share of object lookups sent to Redis that returned a usable value. Requests served by the page cache and lookups served by WordPress’s in-memory cache are outside these counts.
+
+The screen shows up to 24 hours of activity from a bounded log in the local cache state directory. It shows how many requests were recorded and the interval they cover. Under concurrent traffic, a busy stats file can skip a record.
+
 ## Clear, recover, or disable
 
 - **Clear object cache** makes the current installation’s Redis keys obsolete. WordPress fills the new cache as needed. The old keys expire normally. Page HTML is managed by the page cache.

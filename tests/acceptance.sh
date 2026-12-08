@@ -111,6 +111,20 @@ release_worker "$test_dir/first-enable"
 worker seed "$test_dir/post-id"
 sleep 1.05
 worker api
+worker stats-seed
+worker stats-read
+worker stats-screen
+[[ $(REDISCLI_AUTH=fixture-redis-password redis_admin --user fixture -n 1 SCAN 0) == NOPERM* ]]
+stats_file="$test_dir/state/.tadl-object-cache-stats.php"
+stats_snapshot=$(< "$stats_file")
+[[ $stats_snapshot != *fixture-stats-private-key* && $stats_snapshot != *fixture-stats-private-value* ]]
+[[ $stats_snapshot != *fixture-stats-runtime* && $stats_snapshot != *'fixture stats private group'* ]]
+mv -- "$stats_file" "$test_dir/stats-backup"
+mkdir -- "$stats_file"
+worker stats-unavailable-set
+worker stats-unavailable-read
+rmdir -- "$stats_file"
+mv -- "$test_dir/stats-backup" "$stats_file"
 
 [[ $(redis_admin -n 1 SET tadl:other-site:sentinel one) == OK ]]
 [[ $(redis_admin -n 2 SET tadl:test-site:sentinel two) == OK ]]
@@ -152,4 +166,4 @@ worker active
 worker disable
 worker inactive
 [[ ! -e $drop_in ]]
-printf '%s\n' 'Object cache API, isolation, invalidation, outage fallback, and recovery passed.'
+printf '%s\n' 'Object cache API, isolation, invalidation, outage fallback, recovery, and stats passed.'

@@ -123,6 +123,55 @@ switch ( $fixture_action ) {
 		check( wp_cache_flush_runtime() && 'second' === wp_cache_get( 'conditional', 'other-test' ), 'Runtime flush must preserve Redis data.' );
 		break;
 
+	case 'stats-seed':
+		check( cache_is_active(), 'The object cache should be active while collecting stats.' );
+		$entries = array( 'fixture-stats-private-key' => 'fixture-stats-private-value', 'fixture-stats-false' => false, 'fixture-stats-null' => null );
+		check( array_fill_keys( array_keys( $entries ), true ) === wp_cache_set_multiple( $entries, 'fixture-stats' ), 'Could not seed the stats group.' );
+		check( ! wp_cache_add( 'fixture-stats-private-key', 'duplicate', 'fixture-stats' ), 'A duplicate write should be rejected.' );
+		wp_cache_add_non_persistent_groups( 'fixture-stats-runtime' );
+		check( wp_cache_set( 'fixture-stats-private-key', 'fixture-stats-private-value', 'fixture-stats-runtime' ), 'Could not seed a request-local stats fixture.' );
+		check( 'fixture-stats-private-value' === wp_cache_get( 'fixture-stats-private-key', 'fixture-stats-runtime' ), 'Could not read the request-local stats fixture.' );
+		check( wp_cache_set( 'key', 'value', 'fixture stats private group' ), 'Could not seed a Redis group with an ineligible stats label.' );
+		break;
+
+	case 'stats-read':
+		$keys = array( 'fixture-stats-private-key', 'fixture-stats-false', 'fixture-stats-null', 'fixture-stats-missing' );
+		$entries = wp_cache_get_multiple( $keys, 'fixture-stats' );
+		check( array_combine( $keys, array( 'fixture-stats-private-value', false, null, false ) ) === $entries, 'Could not read the stats group from Redis.' );
+		check( 'fixture-stats-private-value' === wp_cache_get( 'fixture-stats-private-key', 'fixture-stats' ), 'Could not read the in-request copy from the stats group.' );
+		check( false === wp_cache_get( 'fixture-stats-false', 'fixture-stats', true, $found ) && $found, 'A forced Redis hit should be recorded for a stored false.' );
+		check( false === wp_cache_get( 'fixture-stats-another-miss', 'fixture-stats', true, $found ) && ! $found, 'Could not record a single Redis miss.' );
+		check( wp_cache_delete( 'fixture-stats-private-key', 'fixture-stats' ), 'Could not delete an entry from the stats group.' );
+		break;
+
+	case 'stats-screen':
+		$stats = TADL\ObjectCache\Redis_Backend::state()->stats_summary();
+		check( $stats && $stats['requests'] >= 2, 'Stats should accumulate across WordPress requests.' );
+		check( $stats['first'] > 0 && $stats['last'] >= $stats['first'], 'Stats should have a valid collection window.' );
+		check( array( 'hits' => 4, 'misses' => 2, 'writes' => 3 ) === ( $stats['groups']['fixture-stats'] ?? null ), 'Stats should count only Redis hits, misses, and successful stores.' );
+		check( ! isset( $stats['groups']['fixture-stats-runtime'] ) && ! isset( $stats['groups']['fixture stats private group'] ), 'Request-local or ineligible groups should be hidden.' );
+		check( ( $stats['groups']['']['writes'] ?? 0 ) >= 1, 'Ineligible labels should be counted in the other-groups row.' );
+		ob_start();
+		TADL\ObjectCache\settings();
+		check( '' === ob_get_clean(), 'Settings and cache stats should be restricted to site administrators.' );
+		wp_set_current_user( get_user_by( 'login', 'cache-admin' )->ID );
+		ob_start();
+		TADL\ObjectCache\settings();
+		$screen = ob_get_clean();
+		check( false !== strpos( $screen, 'Redis cache activity' ) && false !== strpos( $screen, 'fixture-stats' ), 'The settings screen should list observed cache groups.' );
+		foreach ( array( 'fixture-stats-private-key', 'fixture-stats-private-value', 'fixture-stats-runtime', 'fixture stats private group' ) as $hidden ) {
+			check( false === strpos( $screen, $hidden ), 'The settings screen exposed activity outside the group summary.' );
+		}
+		break;
+
+	case 'stats-unavailable-set':
+		check( cache_is_active() && wp_cache_set( 'fixture-stats-unavailable', 'still-active', 'fixture-stats' ), 'Could not write to Redis with stats unavailable.' );
+		break;
+
+	case 'stats-unavailable-read':
+		check( cache_is_active() && 'still-active' === wp_cache_get( 'fixture-stats-unavailable', 'fixture-stats' ), 'Stats errors must not bypass Redis.' );
+		break;
+
 	case 'group-writer':
 		check( cache_is_active(), 'The object cache should be active.' );
 		check( wp_cache_set( 'flush-delete', 'old', 'fixture' ) && wp_cache_set( 'flush-set', 'old', 'fixture' ), 'Could not seed old generation.' );

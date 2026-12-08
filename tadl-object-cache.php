@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       TADL Object Cache
  * Description:       Use Redis to reduce repeated database work on dynamic WordPress requests.
- * Version:           0.1.0
+ * Version:           0.2.0
  * Requires at least: 6.5
  * Requires PHP:      7.4
  * Requires Plugins:  tadl-site-versions

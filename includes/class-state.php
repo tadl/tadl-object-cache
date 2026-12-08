@@ -7,6 +7,8 @@ namespace TADL\ObjectCache;
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/class-stats.php';
+
 final class State {
 	private const PREFIX = "<?php exit; ?>\n";
 	private const MAX_RECORD = 32768;
@@ -17,6 +19,22 @@ final class State {
 
 	public function __construct( string $directory ) {
 		$this->directory = $directory;
+	}
+
+	public function record_stats( array $groups ): void {
+		try {
+			Stats::record( $this->directory, $groups );
+		} catch ( \Throwable $error ) {
+			// Statistics are best effort, even with a custom PHP error handler.
+		}
+	}
+
+	public function stats_summary(): ?array {
+		try {
+			return Stats::summary( $this->directory );
+		} catch ( \Throwable $error ) {
+			return null;
+		}
 	}
 
 	public function prepare(): bool {

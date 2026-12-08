@@ -126,7 +126,81 @@ function settings(): void {
 				<?php endif; ?>
 			</form>
 		<?php endif; ?>
+		<?php if ( ! is_multisite() ) : ?>
+			<?php render_cache_stats( Redis_Backend::state()->stats_summary() ); ?>
+		<?php endif; ?>
 	</div>
+	<?php
+}
+
+function render_cache_stats( ?array $stats ): void {
+	?>
+	<section aria-labelledby="tadl-object-cache-stats">
+		<h2 id="tadl-object-cache-stats"><?php esc_html_e( 'Redis cache activity', 'tadl-object-cache' ); ?></h2>
+		<?php if ( null === $stats ) : ?>
+			<p><?php esc_html_e( 'Recent Redis activity is unavailable.', 'tadl-object-cache' ); ?></p>
+		<?php elseif ( 0 === $stats['requests'] ) : ?>
+			<p><?php esc_html_e( 'Activity appears here after WordPress completes requests that use Redis.', 'tadl-object-cache' ); ?></p>
+		<?php else : ?>
+			<?php
+			$date_format = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
+			$reads = $stats['hits'] + $stats['misses'];
+			$hit_rate = $reads > 0
+				/* translators: %s: The localized hit rate as a percentage, without the percent sign. */
+				? sprintf( __( '%s%%', 'tadl-object-cache' ), number_format_i18n( 100 * $stats['hits'] / $reads, 1 ) )
+				: __( 'No Redis reads recorded', 'tadl-object-cache' );
+			?>
+			<p>
+				<?php
+				printf(
+					/* translators: 1: Number of recorded WordPress requests, 2: First request date and time, 3: Last request date and time. */
+					esc_html( _n( '%1$s request recorded from %2$s to %3$s.', '%1$s requests recorded from %2$s to %3$s.', $stats['requests'], 'tadl-object-cache' ) ),
+					esc_html( number_format_i18n( $stats['requests'] ) ),
+					esc_html( wp_date( $date_format, $stats['first'] ) ),
+					esc_html( wp_date( $date_format, $stats['last'] ) )
+				);
+				?>
+			</p>
+			<p><?php esc_html_e( 'Counts cover object lookups sent to Redis and successful Redis writes during the recorded requests.', 'tadl-object-cache' ); ?></p>
+			<dl>
+				<dt><strong><?php esc_html_e( 'Redis read hit rate', 'tadl-object-cache' ); ?></strong></dt>
+				<dd><?php echo esc_html( $hit_rate ); ?></dd>
+			</dl>
+			<table class="widefat striped">
+				<caption class="screen-reader-text"><?php esc_html_e( 'Redis cache activity by group', 'tadl-object-cache' ); ?></caption>
+				<thead>
+					<tr>
+						<th scope="col"><?php esc_html_e( 'Cache group', 'tadl-object-cache' ); ?></th>
+						<th scope="col"><?php esc_html_e( 'Read hits', 'tadl-object-cache' ); ?></th>
+						<th scope="col"><?php esc_html_e( 'Read misses', 'tadl-object-cache' ); ?></th>
+						<th scope="col"><?php esc_html_e( 'Writes', 'tadl-object-cache' ); ?></th>
+					</tr>
+				</thead>
+				<tbody>
+					<tr>
+						<th scope="row"><strong><?php esc_html_e( 'All groups', 'tadl-object-cache' ); ?></strong></th>
+						<td><strong><?php echo esc_html( number_format_i18n( $stats['hits'] ) ); ?></strong></td>
+						<td><strong><?php echo esc_html( number_format_i18n( $stats['misses'] ) ); ?></strong></td>
+						<td><strong><?php echo esc_html( number_format_i18n( $stats['writes'] ) ); ?></strong></td>
+					</tr>
+					<?php foreach ( $stats['groups'] as $group => $counts ) : ?>
+						<tr>
+							<th scope="row" style="overflow-wrap: anywhere;">
+								<?php if ( '' === $group ) : ?>
+									<?php esc_html_e( 'Other groups', 'tadl-object-cache' ); ?>
+								<?php else : ?>
+									<code><?php echo esc_html( (string) $group ); ?></code>
+								<?php endif; ?>
+							</th>
+							<td><?php echo esc_html( number_format_i18n( $counts['hits'] ) ); ?></td>
+							<td><?php echo esc_html( number_format_i18n( $counts['misses'] ) ); ?></td>
+							<td><?php echo esc_html( number_format_i18n( $counts['writes'] ) ); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				</tbody>
+			</table>
+		<?php endif; ?>
+	</section>
 	<?php
 }
 

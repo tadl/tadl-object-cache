@@ -18,12 +18,22 @@ final class Cache extends \WP_Object_Cache {
 	private $snapshot;
 	private $local_groups = array();
 	private $local_items = array();
+	private $stats = array();
 
 	public function __construct( Redis_Backend $redis, State $state, array $snapshot ) {
 		parent::__construct();
 		$this->redis = $redis;
 		$this->state = $state;
 		$this->snapshot = $snapshot;
+		add_action(
+			'shutdown',
+			function (): void {
+				if ( $this->stats ) {
+					$this->state->record_stats( $this->stats );
+				}
+			},
+			PHP_INT_MAX
+		);
 	}
 
 	public function connected(): bool {
@@ -228,6 +238,9 @@ final class Cache extends \WP_Object_Cache {
 		} else {
 			unset( $this->local_items[ $group ][ $key ] );
 		}
+		if ( 'stored' === $result ) {
+			$this->count_stat( $group, 'writes' );
+		}
 		return parent::set( $key, $data, $group );
 	}
 
@@ -272,6 +285,7 @@ final class Cache extends \WP_Object_Cache {
 		);
 
 		if ( is_numeric( $result ) ) {
+			$this->count_stat( $group, 'writes' );
 			parent::set( $key, $result, $group );
 			return $result;
 		}
@@ -328,10 +342,23 @@ final class Cache extends \WP_Object_Cache {
 			$value = $this->decode( $payload );
 			if ( false !== $value || 'b:0;' === $payload ) {
 				parent::set( $key, $value, $group );
+				$this->count_stat( $group, 'hits' );
 				return;
 			}
 		}
 		parent::delete( $key, $group );
+		$this->count_stat( $group, 'misses' );
+	}
+
+	private function count_stat( string $group, string $counter ): void {
+		if ( ! isset( $this->stats[ $group ] ) ) {
+			$named = count( $this->stats ) - (int) isset( $this->stats[''] );
+			$group = $named < Stats::MAX_GROUPS ? Stats::group( $group ) : '';
+			if ( ! isset( $this->stats[ $group ] ) ) {
+				$this->stats[ $group ] = array( 'hits' => 0, 'misses' => 0, 'writes' => 0 );
+			}
+		}
+		++$this->stats[ $group ][ $counter ];
 	}
 
 	private function group( $group ): string {
