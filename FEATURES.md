@@ -1,0 +1,10 @@
+# TADL Object Cache
+
+Reuse WordPress data across editor, search, and other dynamic requests. TADL Object Cache puts WordPress’s object cache in a Redis service using the PhpRedis extension.
+
+- Give each site its own cache database, credential, and key namespace on a shared local Redis service.
+- See whether caching is active in **Settings → TADL Object Cache**, and clear that installation’s cache from the same screen.
+- Keep serving WordPress during a Redis outage. Resume with a fresh cache when Redis is ready.
+- Use bounded object sizes and expiration times. WordPress keeps large values and designated cache groups in request memory.
+
+[Set up and manage TADL Object Cache](https://wordpress.tools.tadl.org/plugins/tadl-object-cache/usage)

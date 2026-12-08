@@ -1,0 +1,5 @@
+{
+  "kind": "plugin",
+  "slug": "tadl-object-cache",
+  "package_paths": ["tadl-object-cache.php", "includes/", "readme.txt"]
+}
