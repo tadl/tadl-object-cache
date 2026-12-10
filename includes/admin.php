@@ -16,6 +16,10 @@ function drop_in_path(): string {
 	return WP_CONTENT_DIR . '/object-cache.php';
 }
 
+function has_drop_in(): bool {
+	return file_exists( drop_in_path() ) || is_link( drop_in_path() );
+}
+
 function owns_drop_in(): bool {
 	$path = drop_in_path();
 	return ! is_link( $path ) && is_file( $path ) && @hash_file( 'sha256', $path ) === hash_file( 'sha256', __DIR__ . '/drop-in.php' );
@@ -26,7 +30,7 @@ function install_drop_in(): bool {
 	if ( owns_drop_in() ) {
 		return true;
 	}
-	if ( file_exists( drop_in_path() ) || is_link( drop_in_path() )
+	if ( has_drop_in()
 		|| ! wp_is_file_mod_allowed( 'tadl_object_cache' )
 		|| realpath( WP_PLUGIN_DIR . '/tadl-object-cache/includes/drop-in.php' ) !== realpath( __DIR__ . '/drop-in.php' )
 	) {
@@ -65,7 +69,7 @@ function connected(): bool {
 }
 
 function status(): string {
-	if ( ! owns_drop_in() && ( file_exists( drop_in_path() ) || is_link( drop_in_path() ) ) ) {
+	if ( has_drop_in() && ! owns_drop_in() ) {
 		return __( 'A different object cache drop-in is installed.', 'tadl-object-cache' );
 	}
 	if ( is_multisite() ) {
@@ -74,8 +78,11 @@ function status(): string {
 	if ( ! Redis_Backend::enabled() ) {
 		return __( 'Disabled in wp-config.php.', 'tadl-object-cache' );
 	}
+	if ( ! class_exists( '\Redis', false ) ) {
+		return __( 'Enable the PhpRedis extension before setting up the object cache.', 'tadl-object-cache' );
+	}
 	if ( ! Redis_Backend::configured() ) {
-		return __( 'Provide the Redis settings in wp-config.php and confirm that PhpRedis is available.', 'tadl-object-cache' );
+		return __( 'Check the Redis settings in wp-config.php.', 'tadl-object-cache' );
 	}
 	if ( connected() ) {
 		return __( 'Active. This installation is using Redis.', 'tadl-object-cache' );
@@ -87,7 +94,7 @@ function status(): string {
 		}
 		return __( 'Bypassed. Verify Redis is available, then resume caching with a fresh cache.', 'tadl-object-cache' );
 	}
-	return __( 'Ready to enable once the configured Redis service is available.', 'tadl-object-cache' );
+	return __( 'Object caching is off.', 'tadl-object-cache' );
 }
 
 function settings(): void {
@@ -102,6 +109,12 @@ function settings(): void {
 		'disabled'  => __( 'Persistent object caching is disabled.', 'tadl-object-cache' ),
 		'error'     => __( 'The requested operation could not be completed. Check Redis, the cache state directory, and object-cache.php.', 'tadl-object-cache' ),
 	);
+	if ( Redis_Backend::uses_local_defaults() ) {
+		$messages['error'] = __( 'The requested operation could not be completed. Check local Redis access, the cache state directory, and object-cache.php. If Redis requires authentication, configure credentials in wp-config.php.', 'tadl-object-cache' );
+	}
+	$owned = owns_drop_in();
+	$configured = Redis_Backend::configured();
+	$active = connected();
 	?>
 	<div class="wrap">
 		<h1><?php esc_html_e( 'TADL Object Cache', 'tadl-object-cache' ); ?></h1>
@@ -110,18 +123,21 @@ function settings(): void {
 		<?php endif; ?>
 		<p><?php echo esc_html( status() ); ?></p>
 		<p><a href="https://wordpress.tools.tadl.org/plugins/tadl-object-cache/usage"><?php esc_html_e( 'Setup and recovery guide', 'tadl-object-cache' ); ?></a></p>
-		<?php if ( owns_drop_in() || Redis_Backend::configured() ) : ?>
+		<?php if ( $owned || ( $configured && ! has_drop_in() ) ) : ?>
+			<?php if ( $configured && ! $active && Redis_Backend::uses_local_defaults() ) : ?>
+				<p><?php esc_html_e( 'Use Redis without credentials at 127.0.0.1:6379 only if every process on this host is trusted. If your host requires authentication, configure Redis credentials in wp-config.php first.', 'tadl-object-cache' ); ?></p>
+			<?php endif; ?>
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<?php wp_nonce_field( SCREEN ); ?>
 				<input type="hidden" name="action" value="tadl_object_cache">
-				<?php if ( owns_drop_in() ) : ?>
-					<?php if ( connected() ) : ?>
+				<?php if ( $owned ) : ?>
+					<?php if ( $active ) : ?>
 						<button class="button button-primary" name="operation" value="flush"><?php esc_html_e( 'Clear object cache', 'tadl-object-cache' ); ?></button>
-					<?php elseif ( Redis_Backend::configured() ) : ?>
+					<?php elseif ( $configured ) : ?>
 						<button class="button button-primary" name="operation" value="resume"><?php esc_html_e( 'Resume caching', 'tadl-object-cache' ); ?></button>
 					<?php endif; ?>
 					<button class="button" name="operation" value="disable"><?php esc_html_e( 'Disable caching', 'tadl-object-cache' ); ?></button>
-				<?php elseif ( ! file_exists( drop_in_path() ) && ! is_link( drop_in_path() ) ) : ?>
+				<?php else : ?>
 					<button class="button button-primary" name="operation" value="enable"><?php esc_html_e( 'Enable caching', 'tadl-object-cache' ); ?></button>
 				<?php endif; ?>
 			</form>
@@ -217,7 +233,7 @@ function save_settings(): void {
 		$result = wp_cache_flush() ? 'flushed' : 'error';
 	} elseif ( 'disable' === $operation && owns_drop_in() ) {
 		$result = remove_drop_in() ? 'disabled' : 'error';
-	} elseif ( in_array( $operation, array( 'enable', 'resume' ), true ) && Redis_Backend::configured() ) {
+	} elseif ( in_array( $operation, array( 'enable', 'resume' ), true ) ) {
 		$result = prepare_cache( $operation );
 	}
 
@@ -227,11 +243,16 @@ function save_settings(): void {
 
 function prepare_cache( string $operation ): string {
 	$state = $GLOBALS['tadl_object_cache_state'] ?? Redis_Backend::state();
-	if ( ( 'resume' === $operation && ! owns_drop_in() ) || ! $state->prepare() ) {
+	if ( ! Redis_Backend::configured() || ( 'resume' === $operation && ! owns_drop_in() )
+		|| ( has_drop_in() && ! owns_drop_in() ) || ! $state->prepare()
+	) {
 		return 'error';
 	}
 	try {
-		new Redis_Backend();
+		$redis = new Redis_Backend();
+		if ( ! $redis->probe() ) {
+			return 'error';
+		}
 	} catch ( \Throwable $error ) {
 		return 'error';
 	}
@@ -240,14 +261,23 @@ function prepare_cache( string $operation ): string {
 		return 'error';
 	}
 	// A later bootstrap resumes caching only after existing requests finish.
-	if ( ! $state->request_resume() ) {
+	if ( ! $state->request_resume( Redis_Backend::uses_local_defaults() ) ) {
 		return 'error';
 	}
 	$GLOBALS['tadl_object_cache_state'] = $state;
 	return 'enable' === $operation ? 'enabled' : 'resuming';
 }
 
-function register_admin(): void {
+function enable_on_activation(): void {
+	// A site using the loopback defaults opts in through the settings form.
+	if ( ! Redis_Backend::uses_local_defaults() && Redis_Backend::configured()
+		&& ! has_drop_in() && ! Redis_Backend::state()->snapshot()
+	) {
+		prepare_cache( 'enable' );
+	}
+}
+
+function register_admin( string $plugin_file ): void {
 	add_action(
 		'admin_menu',
 		static function (): void {
@@ -255,4 +285,14 @@ function register_admin(): void {
 		}
 	);
 	add_action( 'admin_post_tadl_object_cache', __NAMESPACE__ . '\\save_settings' );
+	add_filter(
+		'plugin_action_links_' . plugin_basename( $plugin_file ),
+		static function ( array $links ): array {
+			if ( ! is_multisite() && current_user_can( 'manage_options' ) ) {
+				$url = admin_url( 'options-general.php?page=' . SCREEN );
+				array_unshift( $links, '<a href="' . esc_url( $url ) . '">' . esc_html__( 'Settings', 'tadl-object-cache' ) . '</a>' );
+			}
+			return $links;
+		}
+	);
 }

@@ -1,20 +1,24 @@
 # TADL Object Cache usage
 
-TADL Object Cache reuses WordPress objects across dynamic requests. It works alongside a page cache. Install and activate [TADL Site Versions](https://wordpress.tools.tadl.org/plugins/tadl-site-versions/) first.
+TADL Object Cache reuses WordPress objects across dynamic requests. It works alongside a page cache on single-site WordPress. You need Redis 6 or later on the same host and PhpRedis in every PHP runtime that loads the site, including the web server, WP-CLI, and scheduled jobs. Install and activate [TADL Site Versions](https://wordpress.tools.tadl.org/plugins/tadl-site-versions/) first.
 
-## Prepare Redis
+## Enable on a host with trusted local Redis
 
-This release supports single-site WordPress, the PhpRedis extension, and Redis 6 or later on the same host. Enable PhpRedis in every PHP runtime that can load the site, including the web server, WP-CLI, and scheduled jobs.
+If Redis already accepts connections without credentials at `127.0.0.1:6379`, the plugin can use database `0` and generate a key prefix for the installation. Choose this setup only when you trust every local process that can connect to Redis. A prefix keeps cache operations scoped to the site, and local processes can still read and write keys directly if Redis allows it.
 
-A Redis service can serve several small sites. Give every installation, including staging, its own Redis database number, unique prefix, and Redis ACL user. Redis database numbers keep key spaces organized. The ACL key pattern restricts access to that installation’s data. Keep the service on loopback and configure a shared memory limit and an eviction policy appropriate for a cache, such as `allkeys-lru`.
+1. Install and activate **TADL Object Cache**.
+2. Open **Settings → TADL Object Cache** and choose **Enable caching**. The plugin checks Redis and installs the WordPress `object-cache.php` drop-in without editing `wp-config.php`. If the site already uses another object cache, coordinate its removal first.
+3. Confirm the status says **Active** and exercise a dynamic request such as a site search.
+
+## Enable with a Redis ACL account
+
+Keep Redis on loopback and configure a memory limit and a cache eviction policy such as `allkeys-lru`. Give each WordPress installation, including staging, its own Redis database number, unique prefix, and Redis ACL user. The ACL key pattern restricts the user to that installation’s data.
 
 The Redis user needs the key pattern `~tadl:<prefix>:*` for that site and the commands listed below. Use a trusted, dedicated credential for the site because Redis stores serialized WordPress objects. Store the credential in the host’s protected configuration.
 
 ```text
 +ping +select +get +mget +set +del +exists +watch +unwatch +multi +exec
 ```
-
-## Enable on a site
 
 1. Add the following settings above the line in `wp-config.php` that loads `wp-settings.php`. Substitute the site’s assigned values. Omit the optional state directory setting to let the plugin create `wp-content/tadl-object-cache-state`.
 
@@ -29,8 +33,10 @@ The Redis user needs the key pattern `~tadl:<prefix>:*` for that site and the co
 
    The default endpoint is `127.0.0.1:6379`. Use `TADL_OBJECT_CACHE_HOST` for IPv6 loopback or `TADL_OBJECT_CACHE_PORT` for a custom port on the same host. The optional state directory must be specific to the installation and writable by all its PHP workers. Keep this directory on the local filesystem and preserve it across updates and purges.
 
-2. Activate **TADL Object Cache**. Open **Settings → TADL Object Cache** and choose **Enable caching**. The settings page checks Redis and installs the WordPress `object-cache.php` drop-in. If the host already uses another object cache, coordinate its removal before enabling TADL Object Cache.
-3. Confirm the status says **Active**. Exercise editing, search, and another dynamic request, and compare response and database times with your baseline.
+2. Activate **TADL Object Cache**. On a fresh installation, the plugin checks the configured Redis connection and installs its drop-in during activation when `TADL_OBJECT_CACHE_ENABLED` is `true`. If the plugin was already active when you configured Redis, use **Settings → TADL Object Cache → Enable caching**. If the site already uses another object cache, coordinate its removal first.
+3. Confirm the status says **Active** in the settings page. Exercise a dynamic request such as a site search.
+
+For scripted installs on a preconfigured host, activate TADL Site Versions first and run `wp plugin install /path/to/tadl-object-cache.zip --activate`. Use the same filesystem identity as the PHP workers so they can write to the cache state directory after activation.
 
 ## Read the cache stats
 

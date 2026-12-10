@@ -12,8 +12,10 @@ require_once __DIR__ . '/class-redis-backend.php';
 
 $state = Redis_Backend::state();
 $GLOBALS['tadl_object_cache_state'] = $state;
-$configured = Redis_Backend::configured();
 $snapshot = $state->begin();
+// An older managed drop-in can survive removal of the host's Redis settings.
+$configured = Redis_Backend::configured()
+	&& ( ! Redis_Backend::uses_local_defaults() || ( $snapshot['local'] ?? false ) );
 if ( ! $configured || ! $snapshot || $snapshot['paused'] ) {
 	// Now that this request may write without Redis, do not reuse these keys.
 	if ( ! $configured && $snapshot && ( ! $snapshot['paused'] || $snapshot['resume_requested'] ) ) {

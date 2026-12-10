@@ -61,7 +61,7 @@ final class State {
 						$exclusive = $this->open_lock( 'requests', LOCK_EX | LOCK_NB );
 						if ( is_resource( $exclusive ) ) {
 							try {
-								$snapshot = $this->save( $this->fresh( false ) );
+								$snapshot = $this->save( $this->fresh( false, $snapshot['local'] ?? false ) );
 							} finally {
 								fclose( $exclusive );
 							}
@@ -79,7 +79,8 @@ final class State {
 			LOCK_EX,
 			function (): bool {
 				$current = $this->read();
-				return ( $current && $current['paused'] && ! $current['resume_requested'] ) || null !== $this->save( $this->fresh( true ) );
+				return ( $current && $current['paused'] && ! $current['resume_requested'] )
+					|| null !== $this->save( $this->fresh( true, $current['local'] ?? false ) );
 			}
 		);
 	}
@@ -94,7 +95,7 @@ final class State {
 					return null;
 				}
 				if ( null === $group ) {
-					return $this->save( $this->fresh( false ) );
+					return $this->save( $this->fresh( false, $current['local'] ?? false ) );
 				}
 				$group = hash( 'sha256', $group );
 				if ( ! isset( $current['groups'][ $group ] ) && count( $current['groups'] ) >= self::MAX_GROUPS ) {
@@ -126,10 +127,10 @@ final class State {
 	}
 
 	/** Allow bootstrapping requests to reopen caching after all leases drain. */
-	public function request_resume(): bool {
+	public function request_resume( bool $local ): bool {
 		return true === $this->locked(
 			LOCK_EX,
-			function (): bool {
+			function () use ( $local ): bool {
 				// On first install, this request booted before the loader existed.
 				if ( ! is_resource( $this->lease ) ) {
 					$this->lease = $this->open_lock( 'requests', LOCK_SH | LOCK_NB );
@@ -137,7 +138,7 @@ final class State {
 				if ( ! is_resource( $this->lease ) ) {
 					return false;
 				}
-				$snapshot = $this->fresh( true );
+				$snapshot = $this->fresh( true, $local );
 				$snapshot['resume_requested'] = true;
 				return null !== $this->save( $snapshot );
 			}
@@ -193,6 +194,7 @@ final class State {
 		}
 		$state = json_decode( substr( $record, strlen( self::PREFIX ) ), true );
 		if ( ! is_array( $state ) || ! is_bool( $state['paused'] ?? null ) || ! is_bool( $state['resume_requested'] ?? null )
+			|| ! is_bool( $state['local'] ?? false )
 			|| ! self::token( $state['generation'] ?? null )
 			|| ! is_array( $state['groups'] ?? null ) || count( $state['groups'] ) > self::MAX_GROUPS
 		) {
@@ -210,10 +212,11 @@ final class State {
 		return is_string( $value ) && 1 === preg_match( '/\A[a-f0-9]{32}\z/', $value );
 	}
 
-	private function fresh( bool $paused ): array {
+	private function fresh( bool $paused, bool $local ): array {
 		return array(
 			'paused' => $paused,
 			'resume_requested' => false,
+			'local' => $local,
 			'generation' => bin2hex( random_bytes( 16 ) ),
 			'groups' => array(),
 		);

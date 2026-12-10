@@ -27,6 +27,11 @@ function cache_is_active(): bool {
 		&& $GLOBALS['wp_object_cache']->connected();
 }
 
+function activate_object_cache(): void {
+	require_once ABSPATH . 'wp-admin/includes/plugin.php';
+	check( null === activate_plugin( 'tadl-object-cache/tadl-object-cache.php' ), 'Object Cache activation failed.' );
+}
+
 $root = $argv[1];
 $fixture_action = $argv[2];
 $_SERVER['HTTP_HOST'] = 'wordpress.example.test';
@@ -45,8 +50,53 @@ switch ( $fixture_action ) {
 		$result = wp_install( 'Cache test', 'cache-admin', 'admin@example.test', false, '', 'synthetic-fixture-password' );
 		check( ! empty( $result['user_id'] ), 'WordPress installation failed.' );
 		check( null === activate_plugin( 'tadl-site-versions/tadl-site-versions.php' ), 'Site Versions activation failed.' );
-		check( null === activate_plugin( 'tadl-object-cache/tadl-object-cache.php' ), 'Object Cache activation failed.' );
+		activate_object_cache();
 		echo get_bloginfo( 'version' ), "\n";
+		break;
+
+	case 'activate':
+		activate_object_cache();
+		break;
+
+	case 'deactivate':
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		deactivate_plugins( 'tadl-object-cache/tadl-object-cache.php' );
+		check( ! is_plugin_active( 'tadl-object-cache/tadl-object-cache.php' ), 'Object Cache deactivation failed.' );
+		break;
+
+	case 'settings-enable':
+		$expected = $argv[3];
+		wp_set_current_user( get_user_by( 'login', 'cache-admin' )->ID );
+		if ( 'enabled' === $expected ) {
+			ob_start();
+			TADL\ObjectCache\settings();
+			check( false !== strpos( ob_get_clean(), 'name="operation" value="enable"' ), 'The Settings page should offer Enable caching without wp-config.php changes.' );
+		}
+		$_POST = array( 'operation' => 'enable' );
+		$_REQUEST['_wpnonce'] = wp_create_nonce( TADL\ObjectCache\SCREEN );
+		add_filter(
+			'wp_redirect',
+			static function ( $location ) use ( $expected ) {
+				parse_str( (string) wp_parse_url( $location, PHP_URL_QUERY ), $query );
+				check( $expected === ( $query['tadl_cache_status'] ?? null ), 'Settings Enable returned an unexpected result.' );
+				echo $expected;
+				return false;
+			}
+		);
+		do_action( 'admin_post_tadl_object_cache' );
+		check( false, 'Settings Enable should redirect back to Settings.' );
+		break;
+
+	case 'namespace-write':
+		check( cache_is_active() && wp_cache_set( 'shared-key', $argv[3], 'fixture' ), 'Default Redis should store cache entries.' );
+		break;
+
+	case 'namespace-read':
+		check( cache_is_active() && $argv[3] === wp_cache_get( 'shared-key', 'fixture', true ), 'Default Redis should return only this installation’s entry.' );
+		break;
+
+	case 'namespace-miss':
+		check( cache_is_active() && false === wp_cache_get( 'shared-key', 'fixture', true, $found ) && ! $found, 'Site flush should clear the local namespace.' );
 		break;
 
 	case 'enable':
@@ -74,6 +124,13 @@ switch ( $fixture_action ) {
 
 	case 'active':
 		check( cache_is_active(), 'The object cache should be active.' );
+		break;
+
+	case 'legacy-state':
+		check( cache_is_active(), 'The authenticated cache must be active before testing legacy state.' );
+		$snapshot = TADL\ObjectCache\Redis_Backend::state()->snapshot();
+		unset( $snapshot['local'] );
+		check( false !== file_put_contents( $argv[3], "<?php exit; ?>\n" . wp_json_encode( $snapshot ) ), 'Could not write the older cache state format.' );
 		break;
 
 	case 'seed':

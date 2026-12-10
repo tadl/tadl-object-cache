@@ -11,8 +11,21 @@ final class Redis_Backend {
 	private const TIMEOUT = 0.15;
 	private $connection;
 
+	public static function uses_local_defaults(): bool {
+		return ! defined( 'TADL_OBJECT_CACHE_HOST' ) && ! defined( 'TADL_OBJECT_CACHE_PORT' )
+			&& ! defined( 'TADL_OBJECT_CACHE_PREFIX' ) && ! defined( 'TADL_OBJECT_CACHE_DATABASE' )
+			&& ! defined( 'TADL_OBJECT_CACHE_USERNAME' ) && ! defined( 'TADL_OBJECT_CACHE_PASSWORD' );
+	}
+
 	public static function enabled(): bool {
-		return defined( 'TADL_OBJECT_CACHE_ENABLED' ) && true === TADL_OBJECT_CACHE_ENABLED;
+		return defined( 'TADL_OBJECT_CACHE_ENABLED' )
+			? true === TADL_OBJECT_CACHE_ENABLED
+			: self::uses_local_defaults();
+	}
+
+	public static function key_prefix(): string {
+		$prefix = defined( 'TADL_OBJECT_CACHE_PREFIX' ) ? TADL_OBJECT_CACHE_PREFIX : 'local';
+		return 'tadl:' . $prefix . ':' . substr( hash( 'sha256', WP_CONTENT_DIR ), 0, 16 ) . ':';
 	}
 
 	public static function state(): State {
@@ -26,10 +39,12 @@ final class Redis_Backend {
 	public static function configured(): bool {
 		return self::enabled() && ! is_multisite()
 			&& class_exists( '\Redis', false )
-			&& defined( 'TADL_OBJECT_CACHE_PREFIX' ) && is_string( TADL_OBJECT_CACHE_PREFIX )
-			&& preg_match( '/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/', TADL_OBJECT_CACHE_PREFIX )
-			&& defined( 'TADL_OBJECT_CACHE_DATABASE' ) && is_int( TADL_OBJECT_CACHE_DATABASE )
-			&& TADL_OBJECT_CACHE_DATABASE >= 0 && TADL_OBJECT_CACHE_DATABASE <= 255;
+			&& ( self::uses_local_defaults() || (
+				defined( 'TADL_OBJECT_CACHE_PREFIX' ) && is_string( TADL_OBJECT_CACHE_PREFIX )
+				&& preg_match( '/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/', TADL_OBJECT_CACHE_PREFIX )
+				&& defined( 'TADL_OBJECT_CACHE_DATABASE' ) && is_int( TADL_OBJECT_CACHE_DATABASE )
+				&& TADL_OBJECT_CACHE_DATABASE >= 0 && TADL_OBJECT_CACHE_DATABASE <= 255
+			) );
 	}
 
 	public function __construct() {
@@ -55,9 +70,24 @@ final class Redis_Backend {
 		} elseif ( defined( 'TADL_OBJECT_CACHE_USERNAME' ) ) {
 			throw new \RuntimeException( 'Object cache credentials are incomplete.' );
 		}
-		if ( ! $this->run( 'select', TADL_OBJECT_CACHE_DATABASE ) || ! $this->run( 'ping' ) ) {
+		$database = defined( 'TADL_OBJECT_CACHE_DATABASE' ) ? TADL_OBJECT_CACHE_DATABASE : 0;
+		if ( ! $this->run( 'select', $database ) || ! $this->run( 'ping' ) ) {
 			throw new \RuntimeException( 'Object cache database is unavailable.' );
 		}
+	}
+
+	/** Check access to our keys before publishing the drop-in. */
+	public function probe(): bool {
+		$key = self::key_prefix() . 'setup:' . bin2hex( random_bytes( 16 ) );
+		if ( ! $this->run( 'set', $key, 'ready', array( 'ex' => 30 ) ) ) {
+			return false;
+		}
+		try {
+			$readable = 'ready' === $this->run( 'get', $key );
+		} finally {
+			$deleted = 1 === $this->run( 'del', $key );
+		}
+		return $readable && $deleted;
 	}
 
 	public function run( string $command, ...$args ) {

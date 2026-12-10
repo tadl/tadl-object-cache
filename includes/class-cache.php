@@ -382,9 +382,7 @@ final class Cache extends \WP_Object_Cache {
 
 	private function key( $key, string $group, array $snapshot ): string {
 		$group_hash = hash( 'sha256', $group );
-		return 'tadl:' . TADL_OBJECT_CACHE_PREFIX . ':'
-			. substr( hash( 'sha256', WP_CONTENT_DIR ), 0, 16 ) . ':'
-			. $snapshot['generation'] . ':' . $group_hash . ':'
+		return Redis_Backend::key_prefix() . $snapshot['generation'] . ':' . $group_hash . ':'
 			. ( $snapshot['groups'][ $group_hash ] ?? '0' ) . ':'
 			. hash( 'sha256', (string) $key );
 	}
