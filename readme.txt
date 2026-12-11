@@ -17,6 +17,7 @@ Enable a site-scoped Redis object cache with local fallback and operator-control
 = 0.3.1 =
 * Show the Redis access mode and guidance for isolating sites on shared hosts.
 * Batch Redis writes and deletes during WordPress cache priming with bounded pipelines.
+* Share catalog update checks and verify downloaded ZIPs against the published SHA-256 checksum.
 
 = 0.3.0 =
 * Enable caching on plugin activation when the host has configured Redis and explicitly enabled it in wp-config.php.
