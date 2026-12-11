@@ -124,8 +124,12 @@ function settings(): void {
 		<p><?php echo esc_html( status() ); ?></p>
 		<p><a href="https://wordpress.tools.tadl.org/plugins/tadl-object-cache/usage"><?php esc_html_e( 'Setup and recovery guide', 'tadl-object-cache' ); ?></a></p>
 		<?php if ( $owned || ( $configured && ! has_drop_in() ) ) : ?>
-			<?php if ( $configured && ! $active && Redis_Backend::uses_local_defaults() ) : ?>
-				<p><?php esc_html_e( 'Use Redis without credentials at 127.0.0.1:6379 only if every process on this host is trusted. If your host requires authentication, configure Redis credentials in wp-config.php first.', 'tadl-object-cache' ); ?></p>
+			<?php if ( defined( 'TADL_OBJECT_CACHE_PASSWORD' ) && defined( 'TADL_OBJECT_CACHE_USERNAME' ) && 'default' !== TADL_OBJECT_CACHE_USERNAME ) : ?>
+				<p><?php esc_html_e( 'Redis access uses a configured account. On shared hosts, confirm the administrator restricts this account to this site’s keys and required commands.', 'tadl-object-cache' ); ?></p>
+			<?php elseif ( defined( 'TADL_OBJECT_CACHE_PASSWORD' ) ) : ?>
+				<p><?php esc_html_e( 'Redis access uses the default account with a password. Configure a restricted account for each site on shared hosts.', 'tadl-object-cache' ); ?></p>
+			<?php else : ?>
+				<div class="notice notice-warning inline"><p><?php esc_html_e( 'Redis access uses no credentials. Use this mode only when every process with access to Redis is trusted. A cache prefix alone cannot prevent another process from reading or changing cached objects. On shared hosts, configure a restricted Redis account for each site.', 'tadl-object-cache' ); ?></p></div>
 			<?php endif; ?>
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<?php wp_nonce_field( SCREEN ); ?>

@@ -90,6 +90,22 @@ final class Redis_Backend {
 		return $readable && $deleted;
 	}
 
+	/** Execute a bounded set of independent writes in one round trip. */
+	public function pipeline( array $commands ): array {
+		$pipeline = $this->run( 'multi', \Redis::PIPELINE );
+		foreach ( $commands as $command ) {
+			$method = array_shift( $command );
+			if ( false === $pipeline->$method( ...$command ) ) {
+				throw new \RuntimeException( 'Could not queue an object cache command.' );
+			}
+		}
+		$results = $this->run( 'exec' );
+		if ( ! is_array( $results ) || count( $results ) !== count( $commands ) ) {
+			throw new \RuntimeException( 'Unexpected object cache response.' );
+		}
+		return array_combine( array_keys( $commands ), $results );
+	}
+
 	public function run( string $command, ...$args ) {
 		$this->connection->clearLastError();
 		$result = @$this->connection->$command( ...$args );

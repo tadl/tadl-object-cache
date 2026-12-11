@@ -27,6 +27,13 @@ function cache_is_active(): bool {
 		&& $GLOBALS['wp_object_cache']->connected();
 }
 
+final class BatchMarker {
+	public function __serialize(): array {
+		wait_for_release( $GLOBALS['argv'][3] );
+		return array();
+	}
+}
+
 function activate_object_cache(): void {
 	require_once ABSPATH . 'wp-admin/includes/plugin.php';
 	check( null === activate_plugin( 'tadl-object-cache/tadl-object-cache.php' ), 'Object Cache activation failed.' );
@@ -70,7 +77,9 @@ switch ( $fixture_action ) {
 		if ( 'enabled' === $expected ) {
 			ob_start();
 			TADL\ObjectCache\settings();
-			check( false !== strpos( ob_get_clean(), 'name="operation" value="enable"' ), 'The Settings page should offer Enable caching without wp-config.php changes.' );
+			$screen = ob_get_clean();
+			check( false !== strpos( $screen, 'name="operation" value="enable"' ), 'The Settings page should offer Enable caching without wp-config.php changes.' );
+			check( false !== strpos( $screen, 'Redis access uses no credentials' ), 'Show the trusted-host warning before setup.' );
 		}
 		$_POST = array( 'operation' => 'enable' );
 		$_REQUEST['_wpnonce'] = wp_create_nonce( TADL\ObjectCache\SCREEN );
@@ -140,6 +149,7 @@ switch ( $fixture_action ) {
 		check( wp_cache_add( 'local', 'only this request', 'fixture-local' ), 'Request-local group should accept a value.' );
 		check( ! wp_cache_add( 'local', 'duplicate', 'fixture-local' ), 'Request-local groups must reject duplicate adds.' );
 		check( wp_cache_set( 'expired', 'short lived', 'fixture', 1 ), 'Could not seed expiring key.' );
+		check( array( true, true ) === wp_cache_add_multiple( array( 'one', 'two' ), 'short-lived', 1 ), 'Prime expiring batch.' );
 		check( wp_cache_set( 'counter', 1, 'fixture', 30 ), 'Could not seed counter.' );
 		check( wp_cache_add( 'conditional', 'first', 'other-test' ), 'Could not add an independent key.' );
 		check( wp_cache_set( 'caps', 'small', 'fixture' ), 'Could not seed size-limit case.' );
@@ -157,6 +167,25 @@ switch ( $fixture_action ) {
 
 	case 'api':
 		check( cache_is_active(), 'The object cache should be active.' );
+		check( array( false, false ) === wp_cache_get_multiple( array( 0, 1 ), 'short-lived' ), 'Bulk add must respect expiration.' );
+		$bulk = array_fill( 500, 75, 'fresh' );
+		$keys = array_keys( $bulk );
+		wp_cache_set( 510, 'existing', 'bulk' );
+		$expected = array_fill_keys( $keys, true );
+		$expected[510] = false;
+		check( $expected === wp_cache_add_multiple( $bulk, 'bulk' ), 'Per-key NX results across multiple pipelines.' );
+		check( 'existing' === wp_cache_get( 510, 'bulk', true ), 'Duplicate add must preserve original value.' );
+		check( array_fill_keys( $keys, true ) === wp_cache_set_multiple( $bulk, 'bulk' ), 'Bulk set overwrites existing values.' );
+		check( $bulk === wp_cache_get_multiple( $keys, 'bulk', true ), 'Every entry should persist.' );
+		wp_cache_delete( 510, 'bulk' );
+		check( $expected === wp_cache_delete_multiple( $keys, 'bulk' ), 'Bulk delete includes missing results.' );
+		check( array_fill_keys( $keys, false ) === wp_cache_get_multiple( $keys, 'bulk', true ), 'No deleted entries survive in Redis.' );
+		wp_suspend_cache_addition( true );
+		check( array( false, false ) === wp_cache_add_multiple( array( 1, 2 ), 'bulk' ), 'Respect suspended additions.' );
+		wp_suspend_cache_addition( false );
+		check( array( true, true ) === wp_cache_set_multiple( array( str_repeat( 'x', 270000 ), 'small' ), 'bulk' ), 'Allow mixed local and persistent values.' );
+		check( array( false, false ) === wp_cache_add_multiple( array( 'new', 'new' ), 'bulk' ), 'Reject existing local and persistent values.' );
+		check( wp_cache_flush_runtime() && array( false, 'small' ) === wp_cache_get_multiple( array( 0, 1 ), 'bulk', true ), 'Oversized values must stay local.' );
 		$values = wp_cache_get_multiple( array( 'null', 'false', 'object', 'expired' ), 'fixture' );
 		check( array_key_exists( 'null', $values ) && null === $values['null'], 'Batched cache reads must preserve null.' );
 		check( false === $values['false'] && false === $values['expired'] && $values['object']->nested === array( 5 ), 'Batched reads or expiration failed.' );
@@ -216,6 +245,7 @@ switch ( $fixture_action ) {
 		TADL\ObjectCache\settings();
 		$screen = ob_get_clean();
 		check( false !== strpos( $screen, 'Redis cache activity' ) && false !== strpos( $screen, 'fixture-stats' ), 'The settings screen should list observed cache groups.' );
+		check( false !== strpos( $screen, 'Redis access uses a configured account' ), 'Show the account mode without claiming ACL verification.' );
 		foreach ( array( 'fixture-stats-private-key', 'fixture-stats-private-value', 'fixture-stats-runtime', 'fixture stats private group' ) as $hidden ) {
 			check( false === strpos( $screen, $hidden ), 'The settings screen exposed activity outside the group summary.' );
 		}
@@ -232,7 +262,13 @@ switch ( $fixture_action ) {
 	case 'group-writer':
 		check( cache_is_active(), 'The object cache should be active.' );
 		check( wp_cache_set( 'flush-delete', 'old', 'fixture' ) && wp_cache_set( 'flush-set', 'old', 'fixture' ), 'Could not seed old generation.' );
-		wait_for_release( $argv[3] );
+		// The second chunk signals a second process to purge while we prime the cache.
+		$batch = array_fill( 0, 40, 'old data' );
+		$batch[24] = new BatchMarker();
+		$added = wp_cache_add_multiple( $batch, 'fixture' );
+		check( ! $added[30] && $added[31], 'After a purge, respect existing active values and retain other additions locally.' );
+		check( array( 32 => true, 33 => true ) === wp_cache_set_multiple( array( 32 => 'old data', 33 => 'old data' ), 'fixture' ), 'Replace stale values locally.' );
+		check( array( 34 => true, 35 => true ) === wp_cache_delete_multiple( array( 34, 35 ), 'fixture' ), 'Delete from both generations.' );
 		check( wp_cache_delete( 'flush-delete', 'fixture' ), 'An older worker could not invalidate a newer generation.' );
 		check( wp_cache_set( 'flush-set', 'computed in old request', 'fixture' ), 'An older worker could not retain its request-local value.' );
 		break;
@@ -242,9 +278,11 @@ switch ( $fixture_action ) {
 		check( false === wp_cache_get( 'flush-delete', 'fixture', false, $found ) && ! $found, 'Old group data survived a flush.' );
 		check( 'second' === wp_cache_get( 'conditional', 'other-test' ), 'Group flush affected a different group.' );
 		check( wp_cache_set( 'flush-delete', 'new generation', 'fixture' ) && wp_cache_set( 'flush-set', 'new generation', 'fixture' ), 'Could not seed the new generation.' );
+		wp_cache_set_multiple( array( 30 => 'new data', 32 => 'new data', 34 => 'new data' ), 'fixture' );
 		break;
 
 	case 'group-check':
+		check( array( 0 => false, 30 => 'new data', 31 => false, 32 => false, 33 => false, 34 => false, 35 => false ) === wp_cache_get_multiple( array( 0, 30, 31, 32, 33, 34, 35 ), 'fixture' ), 'No older batch can prime the new generation.' );
 		check( false === wp_cache_get( 'flush-delete', 'fixture', false, $found ) && ! $found, 'Old worker left the newer cached entry behind.' );
 		check( false === wp_cache_get( 'flush-set', 'fixture', false, $found ) && ! $found, 'Old worker repopulated the active generation.' );
 		break;
@@ -259,6 +297,7 @@ switch ( $fixture_action ) {
 		$id = (int) file_get_contents( $argv[4] );
 		check( 'Before outage' === get_post( $id )->post_title, 'Could not prime old post data.' );
 		wait_for_release( $argv[3] );
+		check( array( true, true ) === wp_cache_set_multiple( array( 1, 2 ), 'fixture' ) && ! cache_is_active(), 'Use local values after a pipeline outage.' );
 		check( $id === wp_update_post( array( 'ID' => $id, 'post_title' => 'After outage' ), true ), 'Could not edit during Redis outage.' );
 		check( ! cache_is_active(), 'A mid-request Redis failure did not switch to the request cache.' );
 		break;

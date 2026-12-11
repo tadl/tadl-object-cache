@@ -12,6 +12,7 @@ final class Cache extends \WP_Object_Cache {
 	private const DEFAULT_TTL = 86400;
 	private const MAX_TTL = 604800;
 	private const READ_BATCH = 32;
+	private const WRITE_BATCH = 16;
 
 	private $redis;
 	private $state;
@@ -118,6 +119,88 @@ final class Cache extends \WP_Object_Cache {
 		return $this->store( $key, $data, $group, $expire, 'xx' );
 	}
 
+	public function set_multiple( array $data, $group = '', $expire = 0 ) {
+		return $this->store_multiple( $data, $this->group( $group ), (int) $expire, '' );
+	}
+
+	public function add_multiple( array $data, $group = '', $expire = 0 ) {
+		if ( wp_suspend_cache_addition() ) {
+			return array_fill_keys( array_keys( $data ), false );
+		}
+		return $this->store_multiple( $data, $this->group( $group ), (int) $expire, 'nx' );
+	}
+
+	private function store_multiple( array $data, string $group, int $expire, string $condition ): array {
+		$results = array_fill_keys( array_keys( $data ), false );
+		foreach ( array_chunk( $data, self::WRITE_BATCH, true ) as $batch ) {
+			// Serialization may execute application code. Keep it outside the state lock.
+			$payloads = array();
+			foreach ( $batch as $key => $value ) {
+				if ( ! $this->persistent( $group, $key ) || isset( $this->local_items[ $group ][ $key ] ) ) {
+					$results[ $key ] = $this->store( $key, $value, $group, $expire, $condition );
+				} elseif ( $this->is_valid_key( $key ) ) {
+					$payloads[ $key ] = $this->encode( $value );
+				}
+			}
+			if ( ! $payloads ) {
+				continue;
+			}
+			$stored = $this->mutate(
+				function ( array $snapshot ) use ( $payloads, $group, $expire, $condition ) {
+					$commands = array();
+					foreach ( $payloads as $key => $payload ) {
+						$commands[ $key ] = $this->store_command( $snapshot, $key, $group, $payload, $expire, $condition, false );
+					}
+					$replies = $this->redis->pipeline( $commands );
+					foreach ( $commands as $key => $command ) {
+						$replies[ $key ] = $this->store_result( $command[0], $replies[ $key ], $condition, false );
+					}
+					return $replies;
+				}
+			);
+			foreach ( $payloads as $key => $unused ) {
+				$results[ $key ] = $this->remember_store( $key, $batch[ $key ], $group, $condition, $stored[ $key ] ?? null );
+			}
+		}
+		return $results;
+	}
+
+	public function delete_multiple( array $keys, $group = '' ) {
+		$group = $this->group( $group );
+		$results = array();
+		foreach ( array_chunk( $keys, self::WRITE_BATCH ) as $batch ) {
+			$remote = array();
+			$removed = array();
+			foreach ( $batch as $key ) {
+				if ( ! $this->is_valid_key( $key ) ) {
+					$results[ $key ] = false;
+					continue;
+				}
+				unset( $this->local_items[ $group ][ $key ] );
+				$results[ $key ] = parent::delete( $key, $group );
+				if ( $this->persistent( $group, $key ) ) {
+					$remote[] = $key;
+					$removed[] = $results[ $key ];
+				}
+			}
+			if ( $remote ) {
+				$deleted = $this->mutate(
+					function ( array $snapshot ) use ( $remote, $group ) {
+						$commands = array();
+						foreach ( $remote as $key ) {
+							$commands[] = array( 'del', $this->generation_keys( $key, $group, $snapshot ) );
+						}
+						return $this->redis->pipeline( $commands );
+					}
+				);
+				foreach ( $remote as $index => $key ) {
+					$results[ $key ] = ! empty( $deleted[ $index ] ) || $removed[ $index ];
+				}
+			}
+		}
+		return $results;
+	}
+
 	public function delete( $key, $group = 'default', $deprecated = false ) {
 		$group = $this->group( $group );
 		if ( ! $this->is_valid_key( $key ) ) {
@@ -128,7 +211,7 @@ final class Cache extends \WP_Object_Cache {
 		if ( $this->persistent( $group, $key ) ) {
 			$deleted = $this->mutate(
 				function ( array $snapshot ) use ( $key, $group ) {
-					return $this->delete_generations( $key, $group, $snapshot );
+					return $this->redis->run( 'del', $this->generation_keys( $key, $group, $snapshot ) );
 				}
 			);
 			return $deleted > 0 || $removed;
@@ -204,32 +287,39 @@ final class Cache extends \WP_Object_Cache {
 		$payload = $this->encode( $data );
 		$result = $this->mutate(
 			function ( array $snapshot ) use ( $key, $group, $condition, $payload, $expire, $local_item ) {
-				$active_key = $this->key( $key, $group, $snapshot );
-				$original_key = $this->key( $key, $group, $this->snapshot );
-
-				// A value computed before a flush may be stale. Retain it only in
-				// this request and invalidate any newer entry derived from old data.
-				if ( null === $payload || $original_key !== $active_key ) {
-					if ( 'nx' === $condition && $this->redis->run( 'exists', $active_key ) ) {
-						return false;
-					}
-					if ( 'nx' !== $condition && ! $this->delete_generations( $key, $group, $snapshot ) && 'xx' === $condition && ! $local_item ) {
-						return false;
-					}
-					return 'local';
-				}
-
-				$ttl = (int) $expire;
-				$options = array( 'ex' => $ttl > 0 ? min( $ttl, self::MAX_TTL ) : self::DEFAULT_TTL );
-				if ( '' !== $condition ) {
-					// Replace a request-only entry without overwriting a value
-					// that a concurrent request may already have persisted.
-					$options[] = 'xx' === $condition && $local_item ? 'nx' : $condition;
-				}
-				return $this->redis->run( 'set', $active_key, $payload, $options ) ? 'stored' : false;
+				$command = $this->store_command( $snapshot, $key, $group, $payload, (int) $expire, $condition, $local_item );
+				return $this->store_result( $command[0], $this->redis->run( ...$command ), $condition, $local_item );
 			}
 		);
+		return $this->remember_store( $key, $data, $group, $condition, $result );
+	}
 
+	private function store_command( array $snapshot, $key, string $group, ?string $payload, int $ttl, string $condition, bool $local_item ): array {
+		$keys = $this->generation_keys( $key, $group, $snapshot );
+		// A value computed before a flush may be stale. Retain it only in
+		// this request and invalidate any newer entry derived from old data.
+		if ( null === $payload || count( $keys ) > 1 ) {
+			return 'nx' === $condition ? array( 'exists', $keys[0] ) : array( 'del', $keys );
+		}
+		$options = array( 'ex' => $ttl > 0 ? min( $ttl, self::MAX_TTL ) : self::DEFAULT_TTL );
+		if ( '' !== $condition ) {
+			// Never overwrite a concurrent write when replacing a request-only value.
+			$options[] = 'xx' === $condition && $local_item ? 'nx' : $condition;
+		}
+		return array( 'set', $keys[0], $payload, $options );
+	}
+
+	private function store_result( string $command, $reply, string $condition, bool $local_item ) {
+		if ( 'set' === $command ) {
+			return $reply ? 'stored' : false;
+		}
+		if ( ( 'exists' === $command && $reply ) || ( 'xx' === $condition && ! $reply && ! $local_item ) ) {
+			return false;
+		}
+		return 'local';
+	}
+
+	private function remember_store( $key, $data, string $group, string $condition, $result ): bool {
 		if ( false === $result || ( null === $result && 'xx' === $condition ) ) {
 			return false;
 		}
@@ -310,11 +400,10 @@ final class Cache extends \WP_Object_Cache {
 		return null;
 	}
 
-	private function delete_generations( $key, string $group, array $snapshot ): int {
+	private function generation_keys( $key, string $group, array $snapshot ): array {
 		$active_key = $this->key( $key, $group, $snapshot );
 		$original_key = $this->key( $key, $group, $this->snapshot );
-		$keys = $active_key === $original_key ? array( $active_key ) : array( $active_key, $original_key );
-		return (int) $this->redis->run( 'del', $keys );
+		return $active_key === $original_key ? array( $active_key ) : array( $active_key, $original_key );
 	}
 
 	private function encode( $value ): ?string {

@@ -87,6 +87,7 @@ export TADL_TEST_REDIS_PORT="$redis_port"
 cat > "$test_dir/redis.acl" <<'ACL'
 user default on nopass ~* +@all
 user fixture on >fixture-redis-password ~tadl:test-site:* -@all +ping +select +get +mget +set +del +exists +watch +unwatch +multi +exec
+user other on >fixture-other-password ~tadl:other-site:* -@all +ping +select +get +mget +set +del +exists +watch +unwatch +multi +exec
 ACL
 redis_socket="$test_dir/r"
 redis-server --bind 127.0.0.1 --port "$redis_port" --unixsocket "$redis_socket" --unixsocketperm 700 \
@@ -161,6 +162,11 @@ rmdir -- "$stats_file"
 mv -- "$test_dir/stats-backup" "$stats_file"
 
 [[ $(redis_admin -n 1 SET tadl:other-site:sentinel one) == OK ]]
+[[ $(REDISCLI_AUTH=fixture-other-password redis_admin --user other -n 1 GET tadl:other-site:sentinel) == one ]]
+[[ $(REDISCLI_AUTH=fixture-redis-password redis_admin --user fixture -n 1 GET tadl:other-site:sentinel) == NOPERM* ]]
+[[ $(REDISCLI_AUTH=fixture-redis-password redis_admin --user fixture -n 1 SET tadl:other-site:sentinel blocked) == NOPERM* ]]
+[[ $(REDISCLI_AUTH=fixture-other-password redis_admin --user other -n 1 GET tadl:test-site:sentinel) == NOPERM* ]]
+[[ $(REDISCLI_AUTH=fixture-other-password redis_admin --user other -n 1 SET tadl:test-site:sentinel blocked) == NOPERM* ]]
 [[ $(redis_admin -n 2 SET tadl:test-site:sentinel two) == OK ]]
 worker group-writer "$test_dir/group" &
 worker_pid=$!

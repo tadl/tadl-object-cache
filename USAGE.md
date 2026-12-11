@@ -12,6 +12,8 @@ If Redis already accepts connections without credentials at `127.0.0.1:6379`, th
 
 ## Enable with a Redis ACL account
 
+Settings displays the configured access mode before and after activation. A named account still needs server-side restrictions. Confirm that the Redis server limits each account to its own keys and commands and that other processes cannot use an unrestricted default account.
+
 Keep Redis on loopback and configure a memory limit and a cache eviction policy such as `allkeys-lru`. Give each WordPress installation, including staging, its own Redis database number, unique prefix, and Redis ACL user. The ACL key pattern restricts the user to that installation’s data.
 
 The Redis user needs the key pattern `~tadl:<prefix>:*` for that site and the commands listed below. Use a trusted, dedicated credential for the site because Redis stores serialized WordPress objects. Store the credential in the host’s protected configuration.
